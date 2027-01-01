@@ -1,0 +1,47 @@
+name: publish-ipa
+
+on: workflow_dispatch
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get latest Codemagic build and artifact URL
+        id: cm
+        env:
+          CM_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          # luăm ultimul build al aplicației tale
+          BUILDS=$(curl -fsSL -H "x-auth-token: $CM_TOKEN" \
+            "https://api.codemagic.io/builds?app_id=Terminus--13-2")
+          BUILD_ID=$(echo "$BUILDS" | jq -r '.builds[0]._id')
+          ART_URL=$(echo "$BUILDS" | jq -r '.builds[0].artefacts[] | select(.name | endswith(".ipa")) | .url' | head -n1)
+          echo "build_id=$BUILD_ID"
+          echo "art_url=$ART_URL"
+          test -n "$ART_URL"
+          echo "art_url=$ART_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Download IPA
+        env:
+          URL: ${{ steps.cm.outputs.art_url }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o Terminus-unsigned.ipa "$URL"
+          ls -lh Terminus-unsigned.ipa
+
+      - name: Create release and upload IPA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="ipa-$(date +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" Terminus-unsigned.ipa \
+            --title "Terminus IPA $TAG" \
+            --notes "Descarcă fișierul din Assets." \
+            --repo "${{ github.repository }}"
+          echo "Release creat: https://github.com/${{ github.repository }}/releases/tag/$TAG"
