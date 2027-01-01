@@ -13,17 +13,36 @@ jobs:
           python-version: '3.12'
 
       - name: Install deps
-        run: pip install capstone pyimg4
+        run: |
+          pip install capstone pyimg4
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq jq unzip
 
-      - name: Download IPSW and extract kernelcache
+      - name: Resolve IPSW URL from ipsw.me
+        id: ipsw
         run: |
           set -euo pipefail
-          IPSW_URL="https://updates.cdn-apple.com/2026FallFCS/f35a2940-4b73-46b3-8ac7-01296d8a033b/iPhone13,2,iPhone13,3_27.0_24A437_Restore.ipsw"
-          echo "URL: $IPSW_URL"
-          curl -fL --retry 3 --retry-delay 5 -o ipsw.zip "$IPSW_URL"
+          echo "spatiu liber:"
+          df -h /
+          JSON=$(curl -fsSL 'https://api.ipsw.me/v4/device/iPhone13,2?type=ipsw')
+          echo "$JSON" | jq -r '.firmwares[] | select(.buildid=="24A437") | "build=\(.buildid) version=\(.version) size=\(.size) url=\(.url)"'
+          URL=$(echo "$JSON" | jq -r '.firmwares[] | select(.buildid=="24A437") | .url' | head -n1)
+          test -n "$URL"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Download IPSW and extract kernelcache
+        env:
+          URL: ${{ steps.ipsw.outputs.url }}
+        run: |
+          set -euo pipefail
+          echo "Descarc: $URL"
+          curl -fL --retry 3 --retry-delay 5 -o ipsw.zip "$URL"
           ls -lh ipsw.zip
+          unzip -l ipsw.zip | grep -i kernelcache || true
           unzip -j ipsw.zip 'kernelcache.release.*' -d .
           rm -f ipsw.zip
+          echo "dupa stergere:"
+          df -h /
           ls -lh
           python3 - <<'PY'
           import glob, pyimg4
@@ -50,7 +69,7 @@ jobs:
           cd of2
           bash run.sh ../kernelcache.raw --device iPhone13,2 --build 24A437
           echo "--- offsets dir ---"
-          find offsets -type f -maxdepth 2 -print -exec cat {} \;
+          find offsets -maxdepth 2 -type f -print -exec cat {} \;
 
       - uses: actions/upload-artifact@v4
         if: always()
