@@ -10,13 +10,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Get latest Codemagic build and artifact URL
+      - name: Get latest Codemagic build and create public artifact URL
         id: cm
         env:
           CM_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}
         run: |
           set -euo pipefail
-          # luăm ultimul build al aplicației tale
           BUILDS=$(curl -fsSL -H "x-auth-token: $CM_TOKEN" \
             "https://api.codemagic.io/builds?app_id=Terminus--13-2")
           BUILD_ID=$(echo "$BUILDS" | jq -r '.builds[0]._id')
@@ -24,11 +23,20 @@ jobs:
           echo "build_id=$BUILD_ID"
           echo "art_url=$ART_URL"
           test -n "$ART_URL"
-          echo "art_url=$ART_URL" >> "$GITHUB_OUTPUT"
 
-      - name: Download IPA
+          EXPIRY=$(($(date +%s) + 86400))
+          PUB=$(curl -fsSL -X POST \
+            -H "Content-Type: application/json" \
+            -H "x-auth-token: $CM_TOKEN" \
+            -d "{\"expiresAt\": $EXPIRY}" \
+            "$ART_URL/public-url" | jq -r '.url')
+          echo "public_url=$PUB"
+          test -n "$PUB"
+          echo "public_url=$PUB" >> "$GITHUB_OUTPUT"
+
+      - name: Download IPA via public URL
         env:
-          URL: ${{ steps.cm.outputs.art_url }}
+          URL: ${{ steps.cm.outputs.public_url }}
         run: |
           set -euo pipefail
           curl -fL --retry 3 -o Terminus-unsigned.ipa "$URL"
@@ -44,4 +52,4 @@ jobs:
             --title "Terminus IPA $TAG" \
             --notes "Descarcă fișierul din Assets." \
             --repo "${{ github.repository }}"
-          echo "Release creat: https://github.com/${{ github.repository }}/releases/tag/$TAG"
+          echo "Release: https://github.com/${{ github.repository }}/releases/tag/$TAG"
