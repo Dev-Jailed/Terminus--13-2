@@ -1,5 +1,7 @@
 name: derive
+
 on: workflow_dispatch
+
 jobs:
   derive:
     runs-on: ubuntu-latest
@@ -7,31 +9,51 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
+        with:
+          python-version: '3.12'
 
-      - name: deps
+      - name: Install deps
         run: pip install capstone pyimg4
 
-      - name: download ipsw + extract kernelcache
-        env:
-          IPSW_URL: ${{ vars.IPSW_URL }}
+      - name: Download IPSW and extract kernelcache
         run: |
-          curl -L -o ipsw.zip "$IPSW_URL"
+          set -euo pipefail
+          IPSW_URL="https://updates.cdn-apple.com/2026FallFCS/f35a2940-4b73-46b3-8ac7-01296d8a033b/iPhone13,2,iPhone13,3_27.0_24A437_Restore.ipsw"
+          echo "URL: $IPSW_URL"
+          curl -fL --retry 3 --retry-delay 5 -o ipsw.zip "$IPSW_URL"
+          ls -lh ipsw.zip
           unzip -j ipsw.zip 'kernelcache.release.*' -d .
+          rm -f ipsw.zip
+          ls -lh
           python3 - <<'PY'
           import glob, pyimg4
-          f = glob.glob('kernelcache.release.*')[0]
-          open('kernelcache.raw','wb').write(
-              pyimg4.IM4P(open(f,'rb').read()).payload.decompress())
+          files = glob.glob('kernelcache.release.*')
+          print('found:', files)
+          f = files[0]
+          data = open(f, 'rb').read()
+          print('magic:', data[:4], 'len:', len(data))
+          out = pyimg4.IM4P(data).payload.decompress()
+          open('kernelcache.raw', 'wb').write(out)
+          print('raw len:', len(out))
           PY
+          rm -f kernelcache.release.*
 
-      - name: get OffsetFinder2
-        run: git clone --depth 1 https://github.com/c22dev/OffsetFinder2.git of2
-
-      - name: derive offsets
+      - name: Clone OffsetFinder2
         run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/c22dev/OffsetFinder2.git of2
+          ls -la of2
+
+      - name: Derive offsets
+        run: |
+          set -euo pipefail
           cd of2
           bash run.sh ../kernelcache.raw --device iPhone13,2 --build 24A437
+          echo "--- offsets dir ---"
+          find offsets -type f -maxdepth 2 -print -exec cat {} \;
 
       - uses: actions/upload-artifact@v4
-        with: { name: offsets, path: of2/offsets/ }
+        if: always()
+        with:
+          name: offsets
+          path: of2/offsets/
