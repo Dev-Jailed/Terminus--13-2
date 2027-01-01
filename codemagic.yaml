@@ -13,13 +13,10 @@ workflows:
           cd src
           echo "--- verific target_profile.m exista ---"
           ls -la sources/krw/target_profile.m
-          echo "--- verific offsets.c exista ---"
-          ls -la sources/kaslr/offsets.c
 
           python3 - <<'PY'
           import pathlib, sys, textwrap
 
-          # 1) patch target_profile.m
           entry = textwrap.dedent("""
               {
                   .identifier = "iphone13,2-24A437",
@@ -78,43 +75,16 @@ workflows:
           if not p.exists():
               print('target_profile.m not found'); sys.exit(1)
           t = p.read_text()
-          if 'iphone13,2-24A437' not in t:
-              # gasim blocul iphone13,1-24A437 ca ancora
-              i = t.find('.identifier = "iphone13,1-24A437"')
-              if i == -1:
-                  print('anchor iphone13,1-24A437 not found'); sys.exit(1)
-              j = t.find('    },', i)
-              if j == -1:
-                  print('end of block not found'); sys.exit(1)
-              k = t.find('\n', j) + 1
-              p.write_text(t[:k] + entry + t[k:])
+          if 'iphone13,2-24A437' in t:
+              print('already present, skip')
+          else:
+              idx = t.rfind('};')
+              if idx == -1:
+                  print('end of kProfiles array not found'); sys.exit(1)
+              t = t[:idx] + entry + t[idx:]
+              p.write_text(t)
               print('patched target_profile.m')
-          else:
-              print('target_profile.m already has iphone13,2-24A437')
 
-          # 2) patch offsets.c - clonam randul iPhone13,1 / 24A437
-          p2 = pathlib.Path('sources/kaslr/offsets.c')
-          if p2.exists():
-              t2 = p2.read_text()
-              if '"iPhone13,2", "24A437"' not in t2:
-                  # linia originala
-                  import re
-                  m = re.search(r'\{"iPhone13,1", "24A437"[^}]*\},', t2)
-                  if m:
-                      line = m.group(0)
-                      newline = line.replace('"iPhone13,1"', '"iPhone13,2"', 1)
-                      # inseram dupa linia originala
-                      t2 = t2.replace(line, line + '\n' + newline, 1)
-                      p2.write_text(t2)
-                      print('patched offsets.c')
-                  else:
-                      print('offsets.c: iPhone13,1/24A437 row not found')
-              else:
-                  print('offsets.c already has iPhone13,2/24A437')
-          else:
-              print('offsets.c not found')
-
-          # 3) verificam ca template-urile exista
           for name in ['read_s4_template', 'write_max_template',
                        'write_exact6_template', 'zero_s4_template']:
               hits = list(pathlib.Path('.').rglob('*' + name + '*'))
