@@ -4,7 +4,8 @@ on: workflow_dispatch
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: xcode-27
+    timeout-minutes: 45
     steps:
       - name: Clone Terminus
         run: |
@@ -110,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           cd src
-          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -n1)/Contents/Developer"
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
           xcodebuild \
             -project "${{ steps.scheme.outputs.proj }}" \
             -scheme "${{ steps.scheme.outputs.scheme }}" \
