@@ -1,0 +1,37 @@
+name: derive
+on: workflow_dispatch
+jobs:
+  derive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+
+      - name: deps
+        run: pip install capstone pyimg4
+
+      - name: download ipsw + extract kernelcache
+        env:
+          IPSW_URL: ${{ vars.IPSW_URL }}
+        run: |
+          curl -L -o ipsw.zip "$IPSW_URL"
+          unzip -j ipsw.zip 'kernelcache.release.*' -d .
+          python3 - <<'PY'
+          import glob, pyimg4
+          f = glob.glob('kernelcache.release.*')[0]
+          open('kernelcache.raw','wb').write(
+              pyimg4.IM4P(open(f,'rb').read()).payload.decompress())
+          PY
+
+      - name: get OffsetFinder2
+        run: git clone --depth 1 https://github.com/c22dev/OffsetFinder2.git of2
+
+      - name: derive offsets
+        run: |
+          cd of2
+          bash run.sh ../kernelcache.raw --device iPhone13,2 --build 24A437
+
+      - uses: actions/upload-artifact@v4
+        with: { name: offsets, path: of2/offsets/ }
