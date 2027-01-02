@@ -1,0 +1,32 @@
+name: grepscan
+
+on: workflow_dispatch
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: clone
+        run: |
+          git clone --depth 1 https://github.com/satyamisme/terminus.git t || true
+          git clone --depth 1 https://github.com/Revealer-team/Terminus.git t2 || true
+          echo "--- structura t ---"; ls t || true
+          echo "--- structura t2 ---"; ls t2 || true
+
+      - name: identity mismatch
+        run: grep -rn "identity mismatch" t t2 2>/dev/null || echo "none"
+
+      - name: template hash checks
+        run: grep -rn -i "TemplateSHA256\|templateSHA\|template_sha" t t2 2>/dev/null | head -60 || echo "none"
+
+      - name: sealed catalog
+        run: grep -rn "SEALED_TEMPLATE\|SEALED\|catalog" t t2 2>/dev/null | head -60 || echo "none"
+
+      - name: kr and slide fail
+        run: grep -rn "SLIDE_FAIL\|benign model load\|kr=" t t2 2>/dev/null | head -60 || echo "none"
+
+      - name: template files
+        run: find t t2 -iname '*template*' 2>/dev/null | head -80 || echo "none"
+
+      - name: profile files
+        run: find t t2 -name 'target_profile*' -o -name '*profile*.m' 2>/dev/null | head -40 || echo "none"
