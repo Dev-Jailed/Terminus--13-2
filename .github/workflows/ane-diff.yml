@@ -10,78 +10,125 @@ jobs:
 
       - name: Install tools
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq unzip wget jq
 
       - name: Install ipsw
         run: |
-          VER=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | jq -r .tag_name | tr -d v)
-          wget -q "https://github.com/blacktop/ipsw/releases/latest/download/ipsw_${VER}_linux_x86_64.tar.gz"
-          tar xzf ipsw_*.tar.gz
+          set -euo pipefail
+          VER=""
+          for i in 1 2 3 4 5; do
+            VER=$(curl -fsSL --retry 3 --retry-delay 2 \
+              -H "Accept: application/vnd.github+json" \
+              -H "User-Agent: actions-runner" \
+              https://api.github.com/repos/blacktop/ipsw/releases/latest 2>/dev/null \
+              | jq -r '.tag_name // empty' | tr -d v || true)
+            if [ -n "$VER" ]; then
+              echo "got version: $VER"
+              break
+            fi
+            echo "retry $i..."
+            sleep 3
+          done
+          test -n "$VER"
+          URL="https://github.com/blacktop/ipsw/releases/download/v${VER}/ipsw_${VER}_linux_x86_64.tar.gz"
+          echo "downloading: $URL"
+          curl -fL --retry 5 --retry-delay 3 -o ipsw.tar.gz "$URL"
+          tar xzf ipsw.tar.gz
           sudo mv ipsw /usr/local/bin/
+          ipsw version
 
       - name: Beta 1 kernelcache (24A5355q)
         run: |
           set -euo pipefail
           mkdir -p beta1 && cd beta1
           URL="https://updates.cdn-apple.com/2026SpringSeed/fullrestores/122-99443/697D34E0-5AFF-40C0-9973-49FE07F9C398/iPhone13,2,iPhone13,3_27.0_24A5355q_Restore.ipsw"
-          curl -fL -o ipsw.zip "$URL"
+          curl -fL --retry 3 -o ipsw.zip "$URL"
+          ls -lh ipsw.zip
           ipsw extract --kernel --device iPhone13,2 -o . ipsw.zip
           rm -f ipsw.zip
+          find . -type f -maxdepth 2 -print
 
       - name: Final kernelcache (24A437)
         run: |
           set -euo pipefail
           mkdir -p final && cd final
-          JSON=$(curl -fsSL 'https://api.ipsw.me/v4/device/iPhone13,2?type=ipsw')
+          JSON=$(curl -fsSL --retry 3 'https://api.ipsw.me/v4/device/iPhone13,2?type=ipsw')
           URL=$(echo "$JSON" | jq -r '.firmwares[] | select(.buildid=="24A437") | .url' | head -n1)
           echo "final url: $URL"
           test -n "$URL"
-          curl -fL -o ipsw.zip "$URL"
+          curl -fL --retry 3 -o ipsw.zip "$URL"
+          ls -lh ipsw.zip
           ipsw extract --kernel --device iPhone13,2 -o . ipsw.zip
           rm -f ipsw.zip
+          find . -type f -maxdepth 2 -print
 
-      - name: Find ANE kext in each
+      - name: Locate kernelcache files
+        id: kc
         run: |
           set -euo pipefail
-          for dir in beta1 final; do
-            echo "=== $dir ==="
-            KC=$(find "$dir" -type f -name 'kernelcache*' | head -n1)
-            echo "kernelcache: $KC"
-            ls -lh "$KC"
-            # caută numele kext-ului ANE în mach-o (string table)
-            strings -a "$KC" | grep -i -E 'AppleH1[0-9]ANEInterface|ANEInterface' | sort -u | head -20 || true
+          B1=$(find beta1 -type f -name 'kernelcache*' | head -n1)
+          FN=$(find final -type f -name 'kernelcache*' | head -n1)
+          echo "beta1=$B1"
+          echo "final=$FN"
+          ls -lh "$B1" "$FN"
+          echo "b1=$B1" >> "$GITHUB_OUTPUT"
+          echo "fn=$FN" >> "$GITHUB_OUTPUT"
+
+      - name: SHA of kernelcaches
+        run: |
+          set -euo pipefail
+          sha256sum "${{ steps.kc.outputs.b1 }}" "${{ steps.kc.outputs.fn }}"
+
+      - name: ANE interface names (strings)
+        run: |
+          set -euo pipefail
+          for label in b1 fn; do
+            f="${{ steps.kc.outputs.b1 }}"
+            [ "$label" = "fn" ] && f="${{ steps.kc.outputs.fn }}"
+            echo "=== $label: $f ==="
+            strings -a "$f" | grep -E 'AppleH1[0-9]ANEInterface|ANEInterface' | sort -u | head -20 || true
           done
 
-      - name: Extract ANE kext binary and compare
+      - name: Extract ANE kext binaries
         run: |
           set -euo pipefail
-          for dir in beta1 final; do
-            KC=$(find "$dir" -type f -name 'kernelcache*' | head -n1)
-            mkdir -p "$dir/out"
-            # ipsw poate extrage kexturi individuale
-            ipsw kernel extract "$KC" --output "$dir/out" 2>/dev/null || true
-            ls -la "$dir/out" | head -40
-          done
+          mkdir -p out_b1 out_fn
+          ipsw kernel extract "${{ steps.kc.outputs.b1 }}" --output out_b1 2>&1 | tail -30 || true
+          ipsw kernel extract "${{ steps.kc.outputs.fn }}" --output out_fn 2>&1 | tail -30 || true
+          echo "--- out_b1 ---"; ls -la out_b1 | head -40
+          echo "--- out_fn ---"; ls -la out_fn | head -40
 
-      - name: Grep ANE version strings
+      - name: Compare ANE kext hashes
         run: |
           set -euo pipefail
-          for dir in beta1 final; do
-            echo "=== $dir version strings ==="
-            for f in $(find "$dir" -type f | head -50); do
-              strings -a "$f" 2>/dev/null | grep -i -E 'ANE.*version|firmware.*version|hwx.*version|H13.*v[0-9]' | head -10 && echo "  (in $f)"
-            done | sort -u | head -80
-          done
-
-      - name: Compare sizes and hashes of ANE-related files
-        run: |
-          set -euo pipefail
-          for dir in beta1 final; do
-            echo "=== $dir ANE hashes ==="
-            find "$dir" -type f | while read f; do
-              if strings -a "$f" 2>/dev/null | grep -q 'AppleH1[0-9]ANE'; then
+          for d in out_b1 out_fn; do
+            echo "=== $d ==="
+            find "$d" -type f | while read f; do
+              if strings -a "$f" 2>/dev/null | grep -qE 'AppleH1[0-9]ANE'; then
                 echo "$(sha256sum "$f" | cut -c1-16) $(stat -c%s "$f") $f"
+              fi
+            done | sort -u
+          done
+
+      - name: Version strings inside ANE kext
+        run: |
+          set -euo pipefail
+          for d in out_b1 out_fn; do
+            echo "=== $d versions ==="
+            find "$d" -type f | while read f; do
+              if strings -a "$f" 2>/dev/null | grep -qE 'AppleH1[0-9]ANE'; then
+                echo "-- $f --"
+                strings -a "$f" 2>/dev/null | grep -iE 'version|build|firmware|H13|ANE' | sort -u | head -30 || true
               fi
             done
           done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ane-diff
+          path: |
+            out_b1/
+            out_fn/
