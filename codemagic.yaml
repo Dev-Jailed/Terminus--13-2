@@ -11,31 +11,28 @@ workflows:
           set -euo pipefail
           brew install blacktop/tap/ipsw || true
           ipsw version || true
+          python3 -m pip install --quiet capstone || true
 
           git clone --depth 1 https://github.com/c22dev/OffsetFinder2.git of2
 
           git clone --depth 1 https://github.com/sleepyrpm/ios-offsets-db.git ios-db || true
           if [ -f ios-db/scripts/of2_compat_patch.py ]; then
-            cp ios-db/scripts/of2_compat_patch.py of2/
-            cd of2
-            python3 of2_compat_patch.py
-            echo "--- patch applied ---"
-            git diff --stat || true
-            cd ..
+            python3 ios-db/scripts/of2_compat_patch.py of2
+            echo "--- patch applied (sleepyrpm) ---"
           else
             echo "WARNING: compat patch not found in sleepyrpm repo; trying fallback"
             git clone --depth 1 https://github.com/Koekenpan333/ios-offsets-db.git ios-db2 || true
             if [ -f ios-db2/scripts/of2_compat_patch.py ]; then
-              cp ios-db2/scripts/of2_compat_patch.py of2/
-              cd of2
-              python3 of2_compat_patch.py
+              python3 ios-db2/scripts/of2_compat_patch.py of2
               echo "--- patch applied (fallback) ---"
-              git diff --stat || true
-              cd ..
             else
               echo "ERROR: no compat patch available"; exit 1
             fi
           fi
+          echo "--- of2 status ---"
+          cd of2
+          git status --short || true
+          git diff --stat || true
 
       - name: Download kernelcache for iPhone13,2 / 24A5355q via direct Apple CDN
         script: |
