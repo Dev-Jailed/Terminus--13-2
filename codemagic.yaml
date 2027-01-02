@@ -2,93 +2,76 @@ workflows:
   ios-unsigned:
     name: Terminus unsigned IPA
     instance_type: mac_mini_m2
-    max_build_duration: 60
+    max_build_duration: 90
     environment:
       xcode: 27.0
     scripts:
-      - name: Clone terminus fork and patch iPhone13,2 / 24A437
+      - name: Install ipsw and OffsetFinder2
+        script: |
+          set -euo pipefail
+          brew install blacktop/tap/ipsw || true
+          ipsw version || true
+          git clone --depth 1 https://github.com/c22dev/OffsetFinder2.git of2
+
+      - name: Download kernelcache for iPhone13,2 / 24A5355q
+        script: |
+          set -euo pipefail
+          mkdir -p kc
+          cd kc
+          ipsw download ipsw --device iPhone13,2 --build 24A5355q --kernel -y
+          ls -lh
+          KC=$(find . -type f -name 'kernelcache*' | head -n1)
+          echo "kernelcache=$KC"
+          test -n "$KC"
+          cp "$KC" kernelcache.raw
+
+      - name: Derive profile for 24A5355q
+        script: |
+          set -euo pipefail
+          cd of2
+          bash run.sh ../kc/kernelcache.raw --device iPhone13,2 --build 24A5355q
+          echo "--- offsets ---"
+          ls -la offsets
+          cat offsets/*.h || true
+
+      - name: Clone Terminus and patch target_profile.m
         script: |
           set -euo pipefail
           git clone --recursive --depth 1 https://github.com/satyamisme/terminus.git src
           cd src
-          echo "--- verific target_profile.m exista ---"
           ls -la sources/krw/target_profile.m
 
           python3 - <<'PY'
-          import pathlib, sys, textwrap
+          import pathlib, sys, glob, re, textwrap
 
-          entry = textwrap.dedent("""
-              {
-                  .identifier = "iphone13,2-24A437",
-                  .machine = "iPhone13,2",
-                  .build = "24A437",
-                  .capabilities = KRWCapabilityBootKCRead | KRWCapabilityBootKCWrite |
-                      KRWCapabilityUnalignedBufferIO | KRWCapabilityExactRelayRestore |
-                      KRWCapabilityArbitraryMappedRead | KRWCapabilityArbitraryMappedWrite |
-                      KRWCapabilityCrossQwordIO | KRWCapabilityCrossPageIO |
-                      KRWCapabilityNeighborPreserving | KRWCapabilityNoTargetZero |
-                      KRWCapabilityPersistentLifecycle,
-                  .staticKernelBase = 0xfffffff00700c000ULL,
-                  .imageSize = 0x3eb4000ULL,
-                  .traceRingBase = 0xfffffff00ae806f0ULL,
-                  .traceRingCounter = 0xfffffff00ae986f0ULL,
-                  .scratchBase = 0xfffffff00ad79000ULL,
-                  .scratchSize = 0x3000ULL,
-                  .textExecBase = 0xfffffff00a158000ULL,
-                  .textExecProbeSize = 0x100000ULL,
-                  .hostVMInfo64ControlBase = 0xfffffff00acac0f0ULL,
-                  .hostVMInfo64DataBase = 0xfffffff00ad39650ULL,
-                  .hostVMInfo64Size = 0x1a0,
-                  .bulkReadControlBase = 0xfffffff00acac1e0ULL,
-                  .bulkReadDataBase = 0xfffffff00ad398ecULL,
-                  .bulkReadFlavor = 3,
-                  .bulkReadCount = 4,
-                  .bulkReadAckControlBase = 0xfffffff00acac118ULL,
-                  .bulkReadAckDataBase = 0xfffffff00ad397f0ULL,
-                  .bulkReadAckFlavor = 5,
-                  .bulkReadAckCount = 12,
-                  .readPostObjectLinkOffset = 0x2710,
-                  .readSinkLowPlane = 237,
-                  .readSinkHighPlane = 238,
-                  .hwxCPUSubtype = 4,
-                  .readTemplate = "read_s4_template",
-                  .readTemplateSize = 65536,
-                  .readTemplateSHA256 = "33c2fa3e3ec07e7edb7c69f44db9980f0ce341d915b0d82d60f5d037522973a0",
-                  .writeTemplate = "write_max_template",
-                  .writeTemplateSize = 81920,
-                  .writeTemplateSHA256 = "e42142a4703dc6f575eda8ce3b3044a77a4b35b51b22a731455c3585d188e280",
-                  .writeLowPlane = 93,
-                  .writeHighPlane = 94,
-                  .exactBindVectorOffset = 0x160,
-                  .exactWriteTemplate = "write_exact6_template",
-                  .exactWriteTemplateSize = 81920,
-                  .exactWriteTemplateSHA256 = "8c176a4379c7c7ad30558ba5452c3f1f573f7b3bb430ddff48ae14a08cc8b636",
-                  .zeroTemplate = "zero_s4_template",
-                  .zeroTemplateSize = 65536,
-                  .zeroTemplateSHA256 = "6c23e162d4ac06c92fb962f164aa2db35feaef1a6814e0fc3d024ea2a00fdb0a",
-                  .zeroMapCount = 1,
-              },
-          """).strip('\n')
-          entry = textwrap.indent(entry, "    ") + '\n'
+          # 1) gaseste header-ul generat
+          hits = glob.glob('../../of2/offsets/*24A5355q*.h') or glob.glob('../../of2/offsets/*.h')
+          if not hits:
+              print('no generated profile header found'); sys.exit(1)
+          h = pathlib.Path(hits[0]).read_text()
+          print('profile header:', hits[0])
 
+          # 2) extrage blocul { ... },
+          m = re.search(r'(\{\s*\n.*?\.identifier\s*=\s*"iphone13,2-24A5355q".*?\n\s*\},)', h, re.S)
+          if not m:
+              print('profile block for iphone13,2-24A5355q not found in header'); sys.exit(1)
+          entry = m.group(1)
+
+          # 3) indentare 4 spatii
+          entry = textwrap.indent(entry, '    ')
+
+          # 4) patch target_profile.m
           p = pathlib.Path('sources/krw/target_profile.m')
-          if not p.exists():
-              print('target_profile.m not found'); sys.exit(1)
           t = p.read_text()
-          if 'iphone13,2-24A437' in t:
-              print('already present, skip')
+          if 'iphone13,2-24A5355q' in t:
+              print('profile already present, skip')
           else:
               idx = t.rfind('};')
               if idx == -1:
-                  print('end of kProfiles array not found'); sys.exit(1)
-              t = t[:idx] + entry + t[idx:]
+                  print('kProfiles end not found'); sys.exit(1)
+              t = t[:idx] + entry + '\n' + t[idx:]
               p.write_text(t)
               print('patched target_profile.m')
-
-          for name in ['read_s4_template', 'write_max_template',
-                       'write_exact6_template', 'zero_s4_template']:
-              hits = list(pathlib.Path('.').rglob('*' + name + '*'))
-              print(f'template {name}: {len(hits)} files')
           PY
 
           echo "--- git diff ---"
