@@ -19,7 +19,6 @@ jobs:
           BUILDS=$(curl -fsSL -H "x-auth-token: $CM_TOKEN" \
             "https://api.codemagic.io/builds?app_id=Terminus--13-2")
 
-          # caută primul build cu status=finished
           BUILD=$(echo "$BUILDS" | jq -c '[.builds[] | select(.status=="finished")][0] // empty')
           if [ -z "$BUILD" ]; then
             echo "no finished builds found"; exit 1
