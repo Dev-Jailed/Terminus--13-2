@@ -50,14 +50,17 @@ workflows:
           set -euo pipefail
           cd of2
           bash run.sh ../kc/kernelcache.raw --device iPhone13,2 --build 24A5355q
-          echo "=== FULL LISTING of2/offsets ==="
-          ls -laR offsets
-          echo "=== any .hwx anywhere in of2 ==="
-          find . -name '*.hwx' -exec ls -la {} \; || true
-          echo "=== sha256 of every .hwx ==="
-          find . -name '*.hwx' -exec sha256sum {} \; || true
-          echo "=== head of generated .h ==="
-          head -80 offsets/*.h || true
+          mkdir -p ../out
+          {
+            echo "=== FULL LISTING of2/offsets ==="
+            ls -laR offsets
+            echo "=== any .hwx anywhere in of2 ==="
+            find . -name '*.hwx' -exec ls -la {} \; || true
+            echo "=== sha256 of every .hwx ==="
+            find . -name '*.hwx' -exec sha256sum {} \; || true
+            echo "=== head of generated .h ==="
+            head -120 offsets/*.h || true
+          } | tee ../out/diagnostics.txt
 
       - name: Clone Terminus, patch target_profile.m and retarget templates
         script: |
@@ -155,3 +158,4 @@ workflows:
 
     artifacts:
       - out/Terminus-unsigned.ipa
+      - out/diagnostics.txt
