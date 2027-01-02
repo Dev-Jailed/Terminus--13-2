@@ -1,6 +1,12 @@
 name: publish-ipa
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      wait_minutes:
+        description: 'Max minutes to wait for Codemagic build'
+        required: false
+        default: '60'
 
 jobs:
   publish:
@@ -10,31 +16,83 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Get latest Codemagic build and create public artifact URL
+      - name: Wait for Codemagic build and get public artifact URL
         id: cm
         env:
           CM_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}
+          WAIT_MIN: ${{ github.event.inputs.wait_minutes }}
         run: |
           set -euo pipefail
-          BUILDS=$(curl -fsSL -H "x-auth-token: $CM_TOKEN" \
-            "https://api.codemagic.io/builds?app_id=Terminus--13-2")
-          BUILD_ID=$(echo "$BUILDS" | jq -r '.builds[0]._id')
-          ART_URL=$(echo "$BUILDS" | jq -r '.builds[0].artefacts[] | select(.name | endswith(".ipa")) | .url' | head -n1)
-          echo "build_id=$BUILD_ID"
-          echo "art_url=$ART_URL"
-          test -n "$ART_URL"
+          WAIT_MIN="${WAIT_MIN:-60}"
+          START_TS=$(date +%s)
+          DEADLINE=$((START_TS + WAIT_MIN*60))
+          echo "start=$START_TS deadline=$DEADLINE"
 
+          BUILD_ID=""
+          ART_URL=""
+          i=0
+          while true; do
+            i=$((i+1))
+            BUILDS=$(curl -fsSL -H "x-auth-token: $CM_TOKEN" \
+              "https://api.codemagic.io/builds?app_id=Terminus--13-2")
+            LATEST=$(echo "$BUILDS" | jq -c '.builds[0] // empty')
+
+            if [ -z "$LATEST" ]; then
+              echo "#$i no builds yet"
+            else
+              ID=$(echo "$LATEST" | jq -r '._id')
+              ST=$(echo "$LATEST" | jq -r '.status // ""')
+              FIN=$(echo "$LATEST" | jq -r '.finishedAt // ""')
+              echo "#$i id=$ID status=$ST finishedAt=$FIN"
+
+              if [ "$ST" = "finished" ]; then
+                FIN_EPOCH=""
+                if [ -n "$FIN" ] && [ "$FIN" != "null" ]; then
+                  FIN_EPOCH=$(date -d "$(echo "$FIN" | sed 's/\.[0-9]*Z$/Z/')" +%s 2>/dev/null || true)
+                fi
+                if [ -n "$FIN_EPOCH" ] && [ "$FIN_EPOCH" -ge "$START_TS" ]; then
+                  ART_URL=$(echo "$LATEST" | jq -r '.artefacts[]? | select(.name | endswith(".ipa")) | .url' | head -n1)
+                  BUILD_ID="$ID"
+                  if [ -n "$ART_URL" ]; then
+                    echo "new finished build found: $BUILD_ID"
+                    break
+                  fi
+                else
+                  echo "finished build is older than start; waiting for new one"
+                fi
+              elif [ "$ST" = "failed" ] || [ "$ST" = "canceled" ] || [ "$ST" = "timeout" ]; then
+                ST_START=$(echo "$LATEST" | jq -r '.startedAt // ""')
+                S_EPOCH=""
+                if [ -n "$ST_START" ] && [ "$ST_START" != "null" ]; then
+                  S_EPOCH=$(date -d "$(echo "$ST_START" | sed 's/\.[0-9]*Z$/Z/')" +%s 2>/dev/null || true)
+                fi
+                if [ -n "$S_EPOCH" ] && [ "$S_EPOCH" -ge "$START_TS" ]; then
+                  echo "new build $ID ended with status $ST"
+                  exit 1
+                fi
+              fi
+            fi
+
+            NOW=$(date +%s)
+            if [ "$NOW" -ge "$DEADLINE" ]; then
+              echo "timeout waiting for Codemagic build"; exit 1
+            fi
+            sleep 30
+          done
+
+          test -n "$ART_URL"
           EXPIRY=$(($(date +%s) + 86400))
           PUB=$(curl -fsSL -X POST \
             -H "Content-Type: application/json" \
             -H "x-auth-token: $CM_TOKEN" \
             -d "{\"expiresAt\": $EXPIRY}" \
             "$ART_URL/public-url" | jq -r '.url')
-          echo "public_url=$PUB"
           test -n "$PUB"
+          echo "build_id=$BUILD_ID" >> "$GITHUB_OUTPUT"
           echo "public_url=$PUB" >> "$GITHUB_OUTPUT"
+          echo "public_url=$PUB"
 
-      - name: Download IPA via public URL
+      - name: Download IPA
         env:
           URL: ${{ steps.cm.outputs.public_url }}
         run: |
@@ -42,14 +100,19 @@ jobs:
           curl -fL --retry 3 -o Terminus-unsigned.ipa "$URL"
           ls -lh Terminus-unsigned.ipa
 
-      - name: Create release and upload IPA
+      - name: Create release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BID: ${{ steps.cm.outputs.build_id }}
         run: |
           set -euo pipefail
-          TAG="ipa-$(date +%Y%m%d-%H%M%S)"
-          gh release create "$TAG" Terminus-unsigned.ipa \
-            --title "Terminus IPA $TAG" \
-            --notes "Descarcă fișierul din Assets." \
-            --repo "${{ github.repository }}"
+          TAG="ipa-${BID:0:8}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" Terminus-unsigned.ipa --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" Terminus-unsigned.ipa \
+              --title "Terminus IPA (Codemagic $BID)" \
+              --notes "Built from Codemagic build $BID. Download .ipa from Assets." \
+              --repo "${{ github.repository }}"
+          fi
           echo "Release: https://github.com/${{ github.repository }}/releases/tag/$TAG"
