@@ -1,6 +1,6 @@
 workflows:
   ios-unsigned:
-    name: Terminus unsigned IPA
+    name: Terminus unsigned IPA (24A5355q)
     instance_type: mac_mini_m2
     max_build_duration: 90
     environment:
@@ -13,13 +13,19 @@ workflows:
           ipsw version || true
           git clone --depth 1 https://github.com/c22dev/OffsetFinder2.git of2
 
-      - name: Download kernelcache for iPhone13,2 / 24A5355q
+      - name: Download kernelcache for iPhone13,2 / 24A5355q via direct Apple CDN
         script: |
           set -euo pipefail
           mkdir -p kc
           cd kc
-          ipsw download ipsw --device iPhone13,2 --build 24A5355q --kernel -y
-          ls -lh
+          URL="https://updates.cdn-apple.com/2026SpringSeed/fullrestores/122-99443/697D34E0-5AFF-40C0-9973-49FE07F9C398/iPhone13,2,iPhone13,3_27.0_24A5355q_Restore.ipsw"
+          echo "Downloading: $URL"
+          curl -fL --retry 3 --retry-delay 5 -o ipsw.zip "$URL"
+          ls -lh ipsw.zip
+          # opțional: verificare SHA-256
+          echo "ff5110a795abc74070eebccd1ec696bfe56ce033aa34466b76d66a6e8e8dd161  ipsw.zip" | shasum -a 256 -c - || true
+          ipsw extract --kernel --device iPhone13,2 -o . ipsw.zip
+          rm -f ipsw.zip
           KC=$(find . -type f -name 'kernelcache*' | head -n1)
           echo "kernelcache=$KC"
           test -n "$KC"
@@ -40,27 +46,17 @@ workflows:
           git clone --recursive --depth 1 https://github.com/satyamisme/terminus.git src
           cd src
           ls -la sources/krw/target_profile.m
-
           python3 - <<'PY'
           import pathlib, sys, glob, re, textwrap
-
-          # 1) gaseste header-ul generat
           hits = glob.glob('../../of2/offsets/*24A5355q*.h') or glob.glob('../../of2/offsets/*.h')
           if not hits:
               print('no generated profile header found'); sys.exit(1)
           h = pathlib.Path(hits[0]).read_text()
           print('profile header:', hits[0])
-
-          # 2) extrage blocul { ... },
           m = re.search(r'(\{\s*\n.*?\.identifier\s*=\s*"iphone13,2-24A5355q".*?\n\s*\},)', h, re.S)
           if not m:
               print('profile block for iphone13,2-24A5355q not found in header'); sys.exit(1)
-          entry = m.group(1)
-
-          # 3) indentare 4 spatii
-          entry = textwrap.indent(entry, '    ')
-
-          # 4) patch target_profile.m
+          entry = textwrap.indent(m.group(1), '    ')
           p = pathlib.Path('sources/krw/target_profile.m')
           t = p.read_text()
           if 'iphone13,2-24A5355q' in t:
@@ -73,7 +69,6 @@ workflows:
               p.write_text(t)
               print('patched target_profile.m')
           PY
-
           echo "--- git diff ---"
           git diff --stat || true
 
