@@ -45,21 +45,16 @@ workflows:
           bash run.sh ../kc/kernelcache.raw --device iPhone13,2 --build 24A5355q
           ls -la offsets
 
-      - name: Clone Terminus, patch target_profile.m and copy native s4 templates
+      - name: Clone Terminus, overwrite bundled templates and patch profile
         script: |
           set -euo pipefail
           git clone --recursive --depth 1 https://github.com/satyamisme/terminus.git src
           cd src
 
-          # copy native subtype-4 templates from OffsetFinder2 into Terminus resources
-          for f in read_s4_template.hwx zero_s4_template.hwx; do
-            if [ -f "../of2/terminus/resources/$f" ]; then
-              cp "../of2/terminus/resources/$f" resources/
-              echo "copied $f"
-            else
-              echo "MISSING in of2: $f"; exit 1
-            fi
-          done
+          # Suprascriem fisierele deja incluse in bundle cu template-urile native s4
+          cp ../of2/terminus/resources/read_s4_template.hwx resources/read_template.hwx
+          cp ../of2/terminus/resources/zero_s4_template.hwx resources/zero_template.hwx
+          echo "overwrote resources/read_template.hwx and zero_template.hwx with s4 natives"
 
           python3 - <<'PY'
           import hashlib, pathlib, re, textwrap, sys
@@ -76,12 +71,17 @@ workflows:
           m = re.search(r'(\{\s*\n.*?\.identifier\s*=\s*"[^"]*24A5355q".*?\n\s*\},)', h, re.S)
           if not m:
               print('profile block not found'); sys.exit(1)
-          entry = m.group(1)  # lăsăm numele și SHA-urile exact cum le-a generat OF2
+          entry = m.group(1)
 
-          # verificare SHA pe toate cele patru template-uri
+          # Schimbam DOAR numele fisierelor; SHA-urile raman cele s4 (33c2fa... si 6c23e1...)
+          entry = entry.replace('"read_s4_template"', '"read_template"')
+          entry = entry.replace('"zero_s4_template"', '"zero_template"')
+          print('names replaced; s4 sha kept')
+
+          # Verificam ca fisierele din resources au exact SHA-urile s4
           for name, want in [
-              ('read_s4_template', '33c2fa3e3ec07e7edb7c69f44db9980f0ce341d915b0d82d60f5d037522973a0'),
-              ('zero_s4_template', '6c23e162d4ac06c92fb962f164aa2db35feaef1a6814e0fc3d024ea2a00fdb0a'),
+              ('read_template', '33c2fa3e3ec07e7edb7c69f44db9980f0ce341d915b0d82d60f5d037522973a0'),
+              ('zero_template', '6c23e162d4ac06c92fb962f164aa2db35feaef1a6814e0fc3d024ea2a00fdb0a'),
               ('write_max_template', 'e42142a4703dc6f575eda8ce3b3044a77a4b35b51b22a731455c3585d188e280'),
               ('write_exact6_template', '8c176a4379c7c7ad30558ba5452c3f1f573f7b3bb430ddff48ae14a08cc8b636'),
           ]:
