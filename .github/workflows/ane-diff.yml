@@ -1,0 +1,87 @@
+name: ane-diff
+
+on: workflow_dispatch
+
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq unzip wget jq
+
+      - name: Install ipsw
+        run: |
+          VER=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | jq -r .tag_name | tr -d v)
+          wget -q "https://github.com/blacktop/ipsw/releases/latest/download/ipsw_${VER}_linux_x86_64.tar.gz"
+          tar xzf ipsw_*.tar.gz
+          sudo mv ipsw /usr/local/bin/
+
+      - name: Beta 1 kernelcache (24A5355q)
+        run: |
+          set -euo pipefail
+          mkdir -p beta1 && cd beta1
+          URL="https://updates.cdn-apple.com/2026SpringSeed/fullrestores/122-99443/697D34E0-5AFF-40C0-9973-49FE07F9C398/iPhone13,2,iPhone13,3_27.0_24A5355q_Restore.ipsw"
+          curl -fL -o ipsw.zip "$URL"
+          ipsw extract --kernel --device iPhone13,2 -o . ipsw.zip
+          rm -f ipsw.zip
+
+      - name: Final kernelcache (24A437)
+        run: |
+          set -euo pipefail
+          mkdir -p final && cd final
+          JSON=$(curl -fsSL 'https://api.ipsw.me/v4/device/iPhone13,2?type=ipsw')
+          URL=$(echo "$JSON" | jq -r '.firmwares[] | select(.buildid=="24A437") | .url' | head -n1)
+          echo "final url: $URL"
+          test -n "$URL"
+          curl -fL -o ipsw.zip "$URL"
+          ipsw extract --kernel --device iPhone13,2 -o . ipsw.zip
+          rm -f ipsw.zip
+
+      - name: Find ANE kext in each
+        run: |
+          set -euo pipefail
+          for dir in beta1 final; do
+            echo "=== $dir ==="
+            KC=$(find "$dir" -type f -name 'kernelcache*' | head -n1)
+            echo "kernelcache: $KC"
+            ls -lh "$KC"
+            # caută numele kext-ului ANE în mach-o (string table)
+            strings -a "$KC" | grep -i -E 'AppleH1[0-9]ANEInterface|ANEInterface' | sort -u | head -20 || true
+          done
+
+      - name: Extract ANE kext binary and compare
+        run: |
+          set -euo pipefail
+          for dir in beta1 final; do
+            KC=$(find "$dir" -type f -name 'kernelcache*' | head -n1)
+            mkdir -p "$dir/out"
+            # ipsw poate extrage kexturi individuale
+            ipsw kernel extract "$KC" --output "$dir/out" 2>/dev/null || true
+            ls -la "$dir/out" | head -40
+          done
+
+      - name: Grep ANE version strings
+        run: |
+          set -euo pipefail
+          for dir in beta1 final; do
+            echo "=== $dir version strings ==="
+            for f in $(find "$dir" -type f | head -50); do
+              strings -a "$f" 2>/dev/null | grep -i -E 'ANE.*version|firmware.*version|hwx.*version|H13.*v[0-9]' | head -10 && echo "  (in $f)"
+            done | sort -u | head -80
+          done
+
+      - name: Compare sizes and hashes of ANE-related files
+        run: |
+          set -euo pipefail
+          for dir in beta1 final; do
+            echo "=== $dir ANE hashes ==="
+            find "$dir" -type f | while read f; do
+              if strings -a "$f" 2>/dev/null | grep -q 'AppleH1[0-9]ANE'; then
+                echo "$(sha256sum "$f" | cut -c1-16) $(stat -c%s "$f") $f"
+              fi
+            done
+          done
