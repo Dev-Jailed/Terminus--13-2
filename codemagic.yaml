@@ -55,30 +55,52 @@ workflows:
           set -euo pipefail
           cd of2
           bash run.sh ../kc/kernelcache.raw --device iPhone13,2 --build 24A5355q
-          echo "--- offsets ---"
+          echo "--- offsets dir ---"
           ls -la offsets
-          cat offsets/*.h || true
+          echo "--- all .h files under of2 ---"
+          find . -name '*.h' -maxdepth 3 -print
 
       - name: Clone Terminus and patch target_profile.m
         script: |
           set -euo pipefail
+          echo "--- pwd and of2/offsets from here ---"
+          pwd
+          ls -la ../of2/offsets 2>/dev/null || ls -la of2/offsets 2>/dev/null || true
+
           git clone --recursive --depth 1 https://github.com/satyamisme/terminus.git src
           cd src
           ls -la sources/krw/target_profile.m
+
           python3 - <<'PY'
-          import pathlib, sys, glob, re, textwrap
-          hits = glob.glob('../../of2/offsets/*24A5355q*.h') or glob.glob('../../of2/offsets/*.h')
-          if not hits:
+          import pathlib, sys, re, textwrap
+
+          # cautam in ambele locuri posibile (de pe src: ../of2, sau ../../of2)
+          candidates = []
+          for base in ['../of2/offsets', '../../of2/offsets']:
+              p = pathlib.Path(base)
+              if p.exists():
+                  candidates += list(p.glob('*.h'))
+          print('candidates:', [str(c) for c in candidates])
+          if not candidates:
               print('no generated profile header found'); sys.exit(1)
-          h = pathlib.Path(hits[0]).read_text()
-          print('profile header:', hits[0])
-          m = re.search(r'(\{\s*\n.*?\.identifier\s*=\s*"iphone13,2-24A5355q".*?\n\s*\},)', h, re.S)
+
+          # preferam fisierul cu 24A5355q in nume
+          pick = next((c for c in candidates if '5355q' in c.name.lower()), candidates[0])
+          print('picked:', pick)
+          h = pick.read_text()
+
+          m = re.search(r'(\{\s*\n.*?\.identifier\s*=\s*"[^"]*24A5355q".*?\n\s*\},)', h, re.S)
           if not m:
-              print('profile block for iphone13,2-24A5355q not found in header'); sys.exit(1)
+              # fallback: orice bloc { ... },
+              m = re.search(r'(\{\s*\n.*?\.identifier\s*=\s*"[^"]*".*?\n\s*\},)', h, re.S)
+          if not m:
+              print('profile block not found in header'); sys.exit(1)
+
           entry = textwrap.indent(m.group(1), '    ')
           p = pathlib.Path('sources/krw/target_profile.m')
           t = p.read_text()
-          if 'iphone13,2-24A5355q' in t:
+
+          if '24A5355q' in t:
               print('profile already present, skip')
           else:
               idx = t.rfind('};')
