@@ -5,6 +5,8 @@ on: workflow_dispatch
 jobs:
   diff:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -15,23 +17,41 @@ jobs:
           sudo apt-get install -y -qq unzip wget jq
 
       - name: Install ipsw
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+
           VER=""
-          for i in 1 2 3 4 5; do
-            VER=$(curl -fsSL --retry 3 --retry-delay 2 \
+          # 1) authenticated API call (5000/hr rate limit)
+          VER=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/blacktop/ipsw/releases/latest 2>/dev/null \
+            | jq -r '.tag_name // empty' | tr -d v || true)
+          echo "auth API version: ${VER:-<none>}"
+
+          # 2) unauthenticated fallback
+          if [ -z "$VER" ]; then
+            VER=$(curl -fsSL --retry 5 --retry-delay 3 \
               -H "Accept: application/vnd.github+json" \
               -H "User-Agent: actions-runner" \
               https://api.github.com/repos/blacktop/ipsw/releases/latest 2>/dev/null \
               | jq -r '.tag_name // empty' | tr -d v || true)
-            if [ -n "$VER" ]; then
-              echo "got version: $VER"
-              break
-            fi
-            echo "retry $i..."
-            sleep 3
-          done
-          test -n "$VER"
+            echo "unauth API version: ${VER:-<none>}"
+          fi
+
+          # 3) if still nothing, try Go install
+          if [ -z "$VER" ]; then
+            echo "API failed; falling back to go install"
+            curl -fsSL https://go.dev/dl/go1.22.9.linux-amd64.tar.gz | sudo tar -xz -C /usr/local
+            export PATH=$PATH:/usr/local/go/bin
+            export GOPATH=/home/runner/go
+            go install github.com/blacktop/ipsw/cmd/ipsw@latest
+            sudo ln -sf /home/runner/go/bin/ipsw /usr/local/bin/ipsw
+            ipsw version
+            exit 0
+          fi
+
           URL="https://github.com/blacktop/ipsw/releases/download/v${VER}/ipsw_${VER}_linux_x86_64.tar.gz"
           echo "downloading: $URL"
           curl -fL --retry 5 --retry-delay 3 -o ipsw.tar.gz "$URL"
@@ -48,7 +68,7 @@ jobs:
           ls -lh ipsw.zip
           ipsw extract --kernel --device iPhone13,2 -o . ipsw.zip
           rm -f ipsw.zip
-          find . -type f -maxdepth 2 -print
+          find . -maxdepth 2 -type f -print
 
       - name: Final kernelcache (24A437)
         run: |
@@ -62,7 +82,7 @@ jobs:
           ls -lh ipsw.zip
           ipsw extract --kernel --device iPhone13,2 -o . ipsw.zip
           rm -f ipsw.zip
-          find . -type f -maxdepth 2 -print
+          find . -maxdepth 2 -type f -print
 
       - name: Locate kernelcache files
         id: kc
@@ -70,8 +90,6 @@ jobs:
           set -euo pipefail
           B1=$(find beta1 -type f -name 'kernelcache*' | head -n1)
           FN=$(find final -type f -name 'kernelcache*' | head -n1)
-          echo "beta1=$B1"
-          echo "final=$FN"
           ls -lh "$B1" "$FN"
           echo "b1=$B1" >> "$GITHUB_OUTPUT"
           echo "fn=$FN" >> "$GITHUB_OUTPUT"
@@ -81,13 +99,13 @@ jobs:
           set -euo pipefail
           sha256sum "${{ steps.kc.outputs.b1 }}" "${{ steps.kc.outputs.fn }}"
 
-      - name: ANE interface names (strings)
+      - name: ANE interface names
         run: |
           set -euo pipefail
-          for label in b1 fn; do
-            f="${{ steps.kc.outputs.b1 }}"
-            [ "$label" = "fn" ] && f="${{ steps.kc.outputs.fn }}"
-            echo "=== $label: $f ==="
+          for pair in "beta1:${{ steps.kc.outputs.b1 }}" "final:${{ steps.kc.outputs.fn }}"; do
+            label="${pair%%:*}"
+            f="${pair#*:}"
+            echo "=== $label ==="
             strings -a "$f" | grep -E 'AppleH1[0-9]ANEInterface|ANEInterface' | sort -u | head -20 || true
           done
 
@@ -120,7 +138,7 @@ jobs:
             find "$d" -type f | while read f; do
               if strings -a "$f" 2>/dev/null | grep -qE 'AppleH1[0-9]ANE'; then
                 echo "-- $f --"
-                strings -a "$f" 2>/dev/null | grep -iE 'version|build|firmware|H13|ANE' | sort -u | head -30 || true
+                strings -a "$f" 2>/dev/null | grep -iE 'version|build|firmware|H13' | sort -u | head -30 || true
               fi
             done
           done
