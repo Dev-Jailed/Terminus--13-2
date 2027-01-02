@@ -1,0 +1,37 @@
+name: inspect2
+
+on: workflow_dispatch
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: clone
+        run: |
+          git clone --depth 1 https://github.com/satyamisme/terminus.git t || true
+          git clone --depth 1 https://github.com/Revealer-team/Terminus.git t2 || true
+
+      - name: list identifiers
+        run: grep -n 'identifier' t/sources/krw/target_profile.m || true
+
+      - name: first profile block
+        run: sed -n '1,80p' t/sources/krw/target_profile.m || true
+
+      - name: device profile example
+        run: cat t/device_profiles/iphone19,2-24a446.json 2>/dev/null || true
+
+      - name: hwx sha256
+        run: sha256sum t/resources/*.hwx t2/resources/*.hwx 2>/dev/null || true
+
+      - name: hwx headers
+        run: |
+          for f in t/resources/*.hwx t2/resources/*.hwx; do
+            echo "== $f =="
+            xxd -l 16 "$f" 2>/dev/null || true
+          done
+
+      - name: UsesH12NativeReadCarrier
+        run: grep -rn 'UsesH12NativeReadCarrier' t/sources/krw/ t2/sources/krw/ || true
+
+      - name: target_profile.py head
+        run: sed -n '1,120p' t/tools/target_profile.py || true
