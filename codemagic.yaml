@@ -6,12 +6,36 @@ workflows:
     environment:
       xcode: 27.0
     scripts:
-      - name: Install ipsw and OffsetFinder2
+      - name: Install ipsw, OffsetFinder2 and beta-1 compatibility patch
         script: |
           set -euo pipefail
           brew install blacktop/tap/ipsw || true
           ipsw version || true
+
           git clone --depth 1 https://github.com/c22dev/OffsetFinder2.git of2
+
+          git clone --depth 1 https://github.com/sleepyrpm/ios-offsets-db.git ios-db || true
+          if [ -f ios-db/scripts/of2_compat_patch.py ]; then
+            cp ios-db/scripts/of2_compat_patch.py of2/
+            cd of2
+            python3 of2_compat_patch.py
+            echo "--- patch applied ---"
+            git diff --stat || true
+            cd ..
+          else
+            echo "WARNING: compat patch not found in sleepyrpm repo; trying fallback"
+            git clone --depth 1 https://github.com/Koekenpan333/ios-offsets-db.git ios-db2 || true
+            if [ -f ios-db2/scripts/of2_compat_patch.py ]; then
+              cp ios-db2/scripts/of2_compat_patch.py of2/
+              cd of2
+              python3 of2_compat_patch.py
+              echo "--- patch applied (fallback) ---"
+              git diff --stat || true
+              cd ..
+            else
+              echo "ERROR: no compat patch available"; exit 1
+            fi
+          fi
 
       - name: Download kernelcache for iPhone13,2 / 24A5355q via direct Apple CDN
         script: |
@@ -22,8 +46,6 @@ workflows:
           echo "Downloading: $URL"
           curl -fL --retry 3 --retry-delay 5 -o ipsw.zip "$URL"
           ls -lh ipsw.zip
-          # opțional: verificare SHA-256
-          echo "ff5110a795abc74070eebccd1ec696bfe56ce033aa34466b76d66a6e8e8dd161  ipsw.zip" | shasum -a 256 -c - || true
           ipsw extract --kernel --device iPhone13,2 -o . ipsw.zip
           rm -f ipsw.zip
           KC=$(find . -type f -name 'kernelcache*' | head -n1)
